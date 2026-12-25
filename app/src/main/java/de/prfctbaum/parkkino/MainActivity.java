@@ -60,7 +60,12 @@ public class MainActivity extends Activity {
     private static final String STATE_BROWSING = "browsing";
     private static final String STATE_DESKTOP = "desktop";
     private static final String PAUSE_MEDIA =
-        "document.querySelectorAll('video,audio').forEach(function(m){m.pause()})";
+        "document.querySelectorAll('video,audio').forEach(function(m){"
+            + "if(!m.paused){m.parkkinoResume=true;m.pause()}})";
+    /** Setzt nur fort, was PAUSE_MEDIA angehalten hat, nicht vom Nutzer Pausiertes. */
+    private static final String RESUME_MEDIA =
+        "document.querySelectorAll('video,audio').forEach(function(m){"
+            + "if(m.parkkinoResume){m.parkkinoResume=false;m.play().catch(function(){})}})";
 
     private FrameLayout root;
     private LinearLayout browser;
@@ -111,6 +116,13 @@ public class MainActivity extends Activity {
         web.evaluateJavascript(PAUSE_MEDIA, null);
         CookieManager.getInstance().flush();
         super.onPause();
+    }
+
+    /** Erst wenn Android Auto die App wieder freigibt, läuft das Video weiter. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.evaluateJavascript(RESUME_MEDIA, null);
     }
 
     @Override

@@ -23,6 +23,7 @@ Tipp: Parkkino zuerst **auf dem Handy** öffnen und dort anmelden. Die Anmeldung
 
 - **Nur im Stand:** Wann Parked Apps nutzbar sind, entscheiden Android Auto und das Auto. Die App
   umgeht diese Sperre nicht und pausiert die Wiedergabe, sobald sie verdeckt wird.
+  Gibt Android Auto sie wieder frei, läuft das Video automatisch weiter.
 - **Netflix, Prime Video, Disney+:** benötigen DRM (Widevine). Ob und in welcher Auflösung sie im
   eingebetteten Browser abspielen, bestimmt der Anbieter. Er kann das jederzeit sperren.
 - **Google-Anmeldung:** Google kann Logins in eingebetteten Browsern ablehnen. YouTube geht auch ohne.
