@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Parkkino</string>
+    <string name="subtitle">Nur im Stand verwenden</string>
+    <string name="needs_android_15">Android Auto zeigt diese App erst ab Android 15 an.</string>
+    <string name="address_hint">Adresse oder Suche</string>
+    <string name="open">Öffnen</string>
+    <string name="home">Start</string>
+    <string name="back">Zurück</string>
+    <string name="reload">Neu laden</string>
+    <string name="load_error">Seite konnte nicht geladen werden: %1$s</string>
+</resources>
