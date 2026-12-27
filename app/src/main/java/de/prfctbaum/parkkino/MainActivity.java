@@ -3,14 +3,18 @@ package de.prfctbaum.parkkino;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
+import android.content.MutableContextWrapper;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,9 +40,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.webkit.UserAgentMetadata;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import java.util.List;
+import java.util.Set;
+
 /**
- * Startseite mit Streaming-Kacheln plus Vollbild-Browser. Läuft auf dem Handy und als
- * Parked App in Android Auto. Die Sperre während der Fahrt übernimmt Android Auto.
+ * Startseite mit Streaming-Kacheln, Vollbild-Browser und Handyspiegelung. Läuft auf dem Handy und
+ * als Parked App in Android Auto. Die Sperre während der Fahrt übernimmt Android Auto.
  */
 public class MainActivity extends Activity {
 
@@ -59,20 +71,24 @@ public class MainActivity extends Activity {
 
     private static final String STATE_BROWSING = "browsing";
     private static final String STATE_DESKTOP = "desktop";
-    private static final String PAUSE_MEDIA =
-        "document.querySelectorAll('video,audio').forEach(function(m){"
-            + "if(!m.paused){m.parkkinoResume=true;m.pause()}})";
-    /** Setzt nur fort, was PAUSE_MEDIA angehalten hat, nicht vom Nutzer Pausiertes. */
-    private static final String RESUME_MEDIA =
-        "document.querySelectorAll('video,audio').forEach(function(m){"
-            + "if(m.parkkinoResume){m.parkkinoResume=false;m.play().catch(function(){})}})";
+    private static final String STATE_VIEW_KEY = "viewKey";
+
+    /** Standardkennung des eingebetteten Browsers, gemerkt vor der ersten Änderung. */
+    private static UserAgentMetadata defaultHints;
 
     private FrameLayout root;
     private LinearLayout browser;
     private View home;
+    private LinearLayout mirrorPage;
+    private MirrorView mirror;
+    private Runnable mirrorListener;
     private WebView web;
-    private String mobileUserAgent;
+    private Button viewButton;
+    private SharedPreferences views;
+    /** Dienst, für den die gewählte Ansicht (Desktop oder mobil) gemerkt wird. */
+    private String viewKey = "";
     private boolean desktop;
+    private boolean onCar;
     private boolean clearHistory;
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -88,33 +104,46 @@ public class MainActivity extends Activity {
             applyInsets(insets);
             return insets;
         });
-        browser = buildBrowser();
+        onCar = display().getDisplayId() != Display.DEFAULT_DISPLAY;
+        views = getSharedPreferences("views", MODE_PRIVATE);
+        ParkedPage kept = onCar ? ParkedPage.take(densityDpi()) : null;
+        browser = buildBrowser(kept == null ? newWebView() : kept.web);
         home = buildHome();
+        mirrorPage = buildMirrorPage();
         root.addView(browser);
         root.addView(home);
+        root.addView(mirrorPage);
         setContentView(root);
 
-        boolean browsing = state != null && state.getBoolean(STATE_BROWSING);
-        if (browsing) {
+        if (kept != null) {
+            viewKey = kept.viewKey;
+            markDesktop(kept.desktop);
+            show(browser);
+        } else if (state != null && state.getBoolean(STATE_BROWSING)) {
+            viewKey = state.getString(STATE_VIEW_KEY, "");
             setDesktop(state.getBoolean(STATE_DESKTOP));
-            browsing = web.restoreState(state) != null;
+            show(web.restoreState(state) != null ? browser : home);
+        } else {
+            show(onCar && MirrorService.isActive() ? mirrorPage : home);
         }
-        showBrowser(browsing);
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean(STATE_BROWSING, browser.getVisibility() == View.VISIBLE);
+        out.putBoolean(STATE_BROWSING, isShown(browser));
         out.putBoolean(STATE_DESKTOP, desktop);
+        out.putString(STATE_VIEW_KEY, viewKey);
         web.saveState(out);
     }
 
-    /** Sobald Android Auto die App verdeckt (z. B. beim Losfahren), stoppt die Wiedergabe. */
+    /** Sobald Android Auto die App verdeckt (z. B. beim Losfahren), stoppen Bild und Ton. */
     @Override
     protected void onPause() {
-        web.evaluateJavascript(PAUSE_MEDIA, null);
-        CookieManager.getInstance().flush();
+        web.evaluateJavascript(Scripts.PAUSE_MEDIA, null);
+        setMuted(true);
+        mirror.setRunning(false);
+        saveLogins();
         super.onPause();
     }
 
@@ -122,12 +151,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        web.evaluateJavascript(RESUME_MEDIA, null);
+        setMuted(false);
+        web.evaluateJavascript(Scripts.RESUME_MEDIA, null);
+        mirror.setRunning(isShown(mirrorPage));
     }
 
     @Override
     protected void onStop() {
         web.onPause();
+        saveLogins();
         super.onStop();
     }
 
@@ -139,9 +171,14 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (onCar) MirrorService.removeListener(mirrorListener);
         exitFullscreen();
         browser.removeView(web);
-        web.destroy();
+        if (onCar && isShown(browser)) {
+            ParkedPage.keep(web, desktop, viewKey, densityDpi());
+        } else {
+            web.destroy();
+        }
         super.onDestroy();
     }
 
@@ -150,7 +187,9 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (fullscreenView != null) {
             exitFullscreen();
-        } else if (browser.getVisibility() != View.VISIBLE) {
+        } else if (isShown(mirrorPage)) {
+            closeMirror();
+        } else if (isShown(home)) {
             super.onBackPressed();
         } else if (web.canGoBack()) {
             web.goBack();
@@ -195,8 +234,14 @@ public class MainActivity extends Activity {
             }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(96), 1);
             lp.setMargins(dp(5), dp(5), dp(5), dp(5));
-            row.addView(tile(SERVICES[i]), lp);
+            Service service = SERVICES[i];
+            row.addView(tile(service.name(), service.color(),
+                v -> open(service.url(), service.desktop())), lp);
         }
+        LinearLayout.LayoutParams mirrorSize = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+        mirrorSize.setMargins(dp(5), dp(5), dp(5), dp(5));
+        page.addView(tile(getString(R.string.mirror), 0xFF1F6B4A, v -> openMirror()), mirrorSize);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -206,38 +251,60 @@ public class MainActivity extends Activity {
         return scroll;
     }
 
-    private View tile(Service service) {
+    private View tile(String label, int color, View.OnClickListener action) {
         Button tile = new Button(this);
-        tile.setText(service.name());
+        tile.setText(label);
         tile.setAllCaps(false);
         tile.setTextSize(18);
         tile.setTextColor(Color.WHITE);
         tile.setPadding(dp(4), 0, dp(4), 0);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(service.color());
+        shape.setColor(color);
         shape.setCornerRadius(dp(12));
         tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x66FFFFFF), shape, null));
-        tile.setOnClickListener(v -> open(service.url(), service.desktop()));
+        tile.setOnClickListener(action);
         return tile;
     }
 
-    private LinearLayout buildBrowser() {
+    private LinearLayout buildBrowser(WebView view) {
         LinearLayout bar = new LinearLayout(this);
         bar.addView(button(R.string.home, v -> goHome()));
         bar.addView(button(R.string.back, v -> onBackPressed()));
         bar.addView(button(R.string.reload, v -> web.reload()));
+        viewButton = button(R.string.view_desktop, v -> toggleView());
+        bar.addView(viewButton);
 
         LinearLayout layout = column();
         layout.addView(bar);
-        web = buildWebView();
-        layout.addView(web, new LinearLayout.LayoutParams(
+        attach(layout, view);
+        return layout;
+    }
+
+    private LinearLayout buildMirrorPage() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.addView(button(R.string.mirror_stop, v -> closeMirror()));
+        mirror = new MirrorView(this);
+        // Tippen blendet die Leiste aus und ein, damit das Bild das ganze Display nutzt.
+        mirror.setOnClickListener(v ->
+            bar.setVisibility(isShown(bar) ? View.GONE : View.VISIBLE));
+        if (onCar) {
+            mirrorListener = mirror::refresh;
+            MirrorService.setListener(mirrorListener);
+        }
+
+        LinearLayout layout = column();
+        layout.addView(bar);
+        layout.addView(mirror, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         return layout;
     }
 
+    // --- Browser ----------------------------------------------------------------------
+
+    /** Der austauschbare Kontext erlaubt es, die Seite in eine neue Activity mitzunehmen. */
     @SuppressLint("SetJavaScriptEnabled")
-    private WebView buildWebView() {
-        WebView view = new WebView(this);
+    private WebView newWebView() {
+        WebView view = new WebView(new MutableContextWrapper(this));
         view.setBackgroundColor(getColor(R.color.background));
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -249,10 +316,37 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
-        mobileUserAgent = settings.getUserAgentString();
+        // Viele Dienste erneuern die Anmeldung über eine zweite Domain, wie in normalen Browsern.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true);
+        if (defaultHints == null
+            && WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            defaultHints = WebSettingsCompat.getUserAgentMetadata(settings);
+        }
+        if (!isProtected(display())
+            && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(view, Scripts.SOFTWARE_DRM, Set.of("*"));
+        }
+        return view;
+    }
+
+    private void attach(LinearLayout layout, WebView view) {
+        web = view;
+        ((MutableContextWrapper) view.getContext()).setBaseContext(this);
         view.setWebViewClient(new Client());
         view.setWebChromeClient(new Chrome());
-        return view;
+        layout.addView(view, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+    }
+
+    private void setMuted(boolean muted) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+            WebViewCompat.setAudioMuted(web, muted);
+        }
+    }
+
+    /** Schreibt Anmeldungen sofort auf den Speicher, falls das System die App gleich beendet. */
+    private static void saveLogins() {
+        CookieManager.getInstance().flush();
     }
 
     private void applyInsets(WindowInsets insets) {
@@ -302,6 +396,25 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    private int densityDpi() {
+        return getResources().getDisplayMetrics().densityDpi;
+    }
+
+    @SuppressWarnings("deprecation")
+    private Display display() {
+        return getWindowManager().getDefaultDisplay();
+    }
+
+    /** Nur solche Displays zeigen Videos mit Hardware-Kopierschutz (meist nötig für HD). */
+    private static boolean isProtected(Display display) {
+        int needed = Display.FLAG_SECURE | Display.FLAG_SUPPORTS_PROTECTED_BUFFERS;
+        return (display.getFlags() & needed) == needed;
+    }
+
+    private static boolean isShown(View view) {
+        return view.getVisibility() == View.VISIBLE;
+    }
+
     // --- Navigation -----------------------------------------------------------------
 
     private void openAddress(EditText address) {
@@ -311,31 +424,86 @@ public class MainActivity extends Activity {
         open(Address.toUrl(address.getText().toString()), false);
     }
 
-    private void open(String url, boolean asDesktop) {
-        setDesktop(asDesktop);
+    private void open(String url, boolean desktopByDefault) {
+        viewKey = String.valueOf(Uri.parse(url).getHost());
+        setDesktop(views.getBoolean(viewKey, desktopByDefault));
         clearHistory = true;
         web.loadUrl(url);
-        showBrowser(true);
+        show(browser);
     }
 
     private void goHome() {
         web.stopLoading();
         web.loadUrl("about:blank");
-        showBrowser(false);
+        show(home);
     }
 
-    private void showBrowser(boolean visible) {
-        browser.setVisibility(visible ? View.VISIBLE : View.GONE);
-        home.setVisibility(visible ? View.GONE : View.VISIBLE);
+    private void openMirror() {
+        if (!MirrorService.isActive()) {
+            MirrorConsentActivity.open(this);
+        } else if (!onCar) {
+            Toast.makeText(this, R.string.mirror_started, Toast.LENGTH_LONG).show();
+        }
+        if (!onCar) return;
+        show(mirrorPage);
+        mirror.setRunning(true);
+    }
+
+    private void closeMirror() {
+        mirror.setRunning(false);
+        MirrorService.stop(this);
+        show(home);
+    }
+
+    private void show(View page) {
+        for (View each : List.of(browser, home, mirrorPage)) {
+            each.setVisibility(each == page ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Manche Dienste spielen nur in einer der beiden Ansichten. Die Wahl gilt dauerhaft. */
+    private void toggleView() {
+        setDesktop(!desktop);
+        views.edit().putBoolean(viewKey, desktop).apply();
+        web.reload();
+    }
+
+    private void markDesktop(boolean value) {
+        desktop = value;
+        viewButton.setText(value ? R.string.view_mobile : R.string.view_desktop);
     }
 
     private void setDesktop(boolean value) {
-        desktop = value;
-        String chrome = mobileUserAgent.replaceAll(".*Chrome/(\\d+).*", "$1");
+        markDesktop(value);
+        String version = WebSettings.getDefaultUserAgent(this).replaceAll(".*Chrome/(\\d+).*", "$1");
         web.getSettings().setUserAgentString(value
             ? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                + chrome + ".0.0.0 Safari/537.36"
-            : mobileUserAgent);
+                + version + ".0.0.0 Safari/537.36"
+            : null);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            WebSettingsCompat.setUserAgentMetadata(web.getSettings(),
+                value ? desktopHints(version) : defaultHints);
+        }
+    }
+
+    /** Passend zur Desktop-Kennung, sonst widersprechen sich die Angaben des Browsers. */
+    private static UserAgentMetadata desktopHints(String version) {
+        return new UserAgentMetadata.Builder()
+            .setBrandVersionList(List.of(
+                brand("Chromium", version), brand("Not A(Brand", "24")))
+            .setFullVersion(version + ".0.0.0")
+            .setPlatform("Linux")
+            .setPlatformVersion("")
+            .setArchitecture("x86")
+            .setBitness(64)
+            .setModel("")
+            .setMobile(false)
+            .build();
+    }
+
+    private static UserAgentMetadata.BrandVersion brand(String name, String version) {
+        return new UserAgentMetadata.BrandVersion.Builder()
+            .setBrand(name).setMajorVersion(version).setFullVersion(version + ".0.0.0").build();
     }
 
     // --- Vollbild ---------------------------------------------------------------------
@@ -422,6 +590,12 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Greift auch, wenn die Seite nach der Anmeldung ohne Neuladen weiterspringt. */
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            saveLogins();
+        }
+
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (request.isForMainFrame()) {
@@ -436,10 +610,8 @@ public class MainActivity extends Activity {
             exitFullscreen();
             browser.removeView(web);
             web.destroy();
-            web = buildWebView();
-            browser.addView(web, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-            showBrowser(false);
+            attach(browser, newWebView());
+            show(home);
             return true;
         }
     }

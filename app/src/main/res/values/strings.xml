@@ -9,4 +9,11 @@
     <string name="back">Zurück</string>
     <string name="reload">Neu laden</string>
     <string name="load_error">Seite konnte nicht geladen werden: %1$s</string>
+    <string name="view_desktop">Desktop-Ansicht</string>
+    <string name="view_mobile">Mobile Ansicht</string>
+    <string name="mirror">Handy spiegeln</string>
+    <string name="mirror_waiting">Bitte auf dem Handy zustimmen. Das Handy muss dafür entsperrt sein.\n\nKeine Anfrage zu sehen? Hier tippen.\n\nNetflix, Prime Video und Disney+ bleiben beim Spiegeln schwarz (Kopierschutz).</string>
+    <string name="mirror_started">Freigegeben. Das Bild erscheint in Parkkino im Auto unter „Handy spiegeln“.</string>
+    <string name="mirror_running">Handybildschirm ist für das Auto freigegeben</string>
+    <string name="mirror_stop">Spiegeln beenden</string>
 </resources>
