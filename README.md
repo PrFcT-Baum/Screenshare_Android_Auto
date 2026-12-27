@@ -28,8 +28,8 @@ Tipp: Parkkino zuerst **auf dem Handy** öffnen und dort anmelden. Die Anmeldung
 - **Desktop-Ansicht / Mobile Ansicht:** umschalten, wenn ein Dienst nicht abspielt. Die Wahl wird je
   Dienst gemerkt.
 - **Handy spiegeln:** Kachel im Auto antippen und auf dem entsperrten Handy zustimmen. Bedient wird
-  auf dem Handy. Tippen auf das Bild blendet die Leiste aus. Beim Sperren des Handys endet die
-  Spiegelung.
+  auf dem Handy, es bleibt dabei an. Tippen auf das Bild blendet die Leiste aus. Beim Sperren des
+  Handys endet die Spiegelung.
 
 ## Grenzen
 

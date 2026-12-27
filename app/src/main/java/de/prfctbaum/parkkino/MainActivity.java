@@ -248,6 +248,7 @@ public class MainActivity extends Activity {
         scroll.addView(page);
         // Verhindert, dass das Adressfeld beim Start sofort die Tastatur öffnet.
         page.setFocusableInTouchMode(true);
+        page.setDefaultFocusHighlightEnabled(false);
         return scroll;
     }
 

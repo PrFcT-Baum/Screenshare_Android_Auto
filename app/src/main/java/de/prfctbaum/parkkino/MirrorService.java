@@ -1,5 +1,6 @@
 package de.prfctbaum.parkkino;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -16,6 +17,7 @@ import android.media.projection.MediaProjectionManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.view.Surface;
 
 /**
@@ -38,6 +40,7 @@ public final class MirrorService extends Service {
 
     private MediaProjection projection;
     private VirtualDisplay display;
+    private PowerManager.WakeLock phoneOn;
 
     static boolean isActive() {
         return active != null && active.display != null;
@@ -71,12 +74,26 @@ public final class MirrorService extends Service {
 
     static void hide() {
         target = null;
-        if (isActive()) active.display.setSurface(null);
+        if (isActive()) active.draw();
     }
 
     private void draw() {
         display.resize(width, height, densityDpi);
         display.setSurface(target);
+        keepPhoneOn(target != null);
+    }
+
+    /** Ginge das Handy aus, würde es sich sperren und die Spiegelung beenden. Dimmen ist erlaubt. */
+    @SuppressLint("WakelockTimeout")
+    @SuppressWarnings("deprecation")
+    private void keepPhoneOn(boolean on) {
+        if (phoneOn == null) {
+            phoneOn = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "parkkino:mirror");
+            phoneOn.setReferenceCounted(false);
+        }
+        if (on) phoneOn.acquire();
+        else phoneOn.release();
     }
 
     @Override
@@ -102,6 +119,7 @@ public final class MirrorService extends Service {
         projection = started;
         display = started.createVirtualDisplay("Parkkino", width, height, densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target, null, null);
+        keepPhoneOn(target != null);
         active = this;
         notifyListener();
         return START_NOT_STICKY;
@@ -116,6 +134,7 @@ public final class MirrorService extends Service {
     }
 
     private void release() {
+        keepPhoneOn(false);
         if (display != null) display.release();
         display = null;
         MediaProjection old = projection;
